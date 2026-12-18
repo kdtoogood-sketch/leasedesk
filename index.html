@@ -2232,6 +2232,12 @@ function _buildLeaseForm(L){
     </div>
     <div><label class="flabel">Purpose</label><select class="fselect" id="lPurpose"><option ${L.purpose==='Residential'?'selected':''}>Residential</option><option ${L.purpose==='Commercial'?'selected':''}>Commercial</option></select></div>
   </div>
+  <div id="lFamilyRow" style="margin-bottom:12px;display:${L.template==='ll'?'none':'block'};">
+    <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;font-size:12px;color:var(--ink2);">
+      <input type="checkbox" id="lFamily" ${L.noFamily?'':'checked'} style="width:16px;height:16px;cursor:pointer;flex-shrink:0;"/>
+      <span>Family members of the tenant can also stay — deed says "and family members"<br/><span style="color:var(--muted);font-size:11px;">Untick for friends or colleagues sharing: the deed will allow only the named tenants.</span></span>
+    </label>
+  </div>
   <div style="background:var(--teal-dim);border:1px solid var(--teal);border-radius:10px;padding:12px 14px;margin-bottom:12px;">
     <div style="font-size:11px;font-weight:700;color:var(--teal);margin-bottom:8px;">💸 Rent Terms</div>
     <div class="frow1"><label class="flabel">Maintenance charges are</label>
@@ -2355,6 +2361,7 @@ function _onTemplateChange(){
   const tl=document.getElementById('lTenantLabel');if(tl)tl.textContent=r.t+' *';
   const tb=document.getElementById('lTenancyBox');if(tb)tb.style.display=t==='tenancy'?'block':'none';
   const cw=document.getElementById('lCoOwnerWrap');if(cw)cw.style.display=t==='tenancy'?'block':'none';
+  const fr=document.getElementById('lFamilyRow');if(fr)fr.style.display=t==='ll'?'none':'block';
 }
 
 function _onRentTypeChange(){
@@ -2565,7 +2572,7 @@ function _collectLease(){
     escalation:_lv('lEsc'),escalationType:_lv('lEscType')==='amt'?'amt':'pct',escalationAfter:_lv('lEscAfter'),
     lockIn:_lv('lLockIn'),noticePeriod:_lv('lNotice'),
     paymentDueDate:_lv('lPayDue'),overstayPenalty:_lv('lOverstay'),
-    purpose:_lv('lPurpose'),stampSplit:_lv('lStamp'),
+    purpose:_lv('lPurpose'),noFamily:document.getElementById('lFamily')?!document.getElementById('lFamily').checked:!!existing.noFamily,stampSplit:_lv('lStamp'),
     maintCharges:_lv('lMaint'),waterRwaCharges:_lv('lWater')||'',
     elecMode:_lv('lElecMode')||'meter',elecAmt:_lv('lElecAmt'),
     furnished:_lv('lFurnished')||'fully',
@@ -2861,6 +2868,14 @@ const PT_TAGS={
 };
 const PT_TPL_NAME={lease:'Lease Deed',ll:'Leave & License',tenancy:'Tenancy Deed'};
 
+// "Family members can also stay" unticked (L.noFamily) → the standard points print without the family wording
+function _famTxt(L,text){
+  if(!L||!L.noFamily)return text;
+  return String(text||'')
+    .replace(/ along with (\{tenant his\}|his|her|their) family members, and friends/g,' along with friends')
+    .replace(/the family members and guests of (\{the Tenant\}|the Tenants?)/g,'$1 and visiting guests')
+    .replace(/ and family members\b/g,'');
+}
 function _ptState(L,tpl){ return (L&&L.pt&&L.pt[tpl])||null; }
 function _ptOn(L,tpl){
   const p=_ptState(L,tpl);
@@ -2879,8 +2894,8 @@ function _ptResolve(L,tpl,includeRemoved){
     const removed=del.has(b.id);
     if(!removed||includeRemoved){
       const e=ed[b.id];
-      const bt=(b.text===PT_LOCK_OLD&&_lockNew(L))?PT_LOCK_NEW:b.text;   // standard lock-in sentence → new wording for new deeds
-      out.push({id:b.id,title:e?(e.title||''):(b.title||''),text:e?e.text:bt,origTitle:b.title||'',origText:bt,edited:!!e,removed,added:false});
+      const bt=_famTxt(L,(b.text===PT_LOCK_OLD&&_lockNew(L))?PT_LOCK_NEW:b.text);   // standard lock-in sentence → new wording for new deeds
+      out.push({id:b.id,title:e?(e.title||''):(b.title||''),text:e?_famTxt(L,e.text):bt,origTitle:b.title||'',origText:bt,edited:!!e,removed,added:false});
     }
     pushAdds(b.id);
   });
@@ -3030,7 +3045,7 @@ function _ptSave(id){
   else {
     const b=_ptBase(l,tpl).find(x=>x.id===id); st.edit={...(st.edit||{})};
     const L=_collectLeaseSafe(l), vals=_ptVals(L,tpl,_ptCtxFor(L));
-    if(b&&_ptGrammarFill(b.text,vals)===txt&&_ptGrammarFill(b.title||'',vals)===title)delete st.edit[id]; else st.edit[id]={title,text:txt};
+    if(b&&_ptGrammarFill(_famTxt(L,b.text),vals)===txt&&_ptGrammarFill(b.title||'',vals)===title)delete st.edit[id]; else st.edit[id]={title,text:txt};
   }
   _ptEditing=null; _ptChanged(l); toast('✅ Point saved for this lease');
 }
@@ -3062,7 +3077,7 @@ function _ptSaveDefault(){
   const l=_getActiveLease(true), tpl=l.template||'lease';
   if(!confirm(`Make these points the default for every NEW ${PT_TPL_NAME[tpl]||'lease'}?\n\nLeases already made keep their own wording.`))return;
   const L=_collectLeaseSafe(l);
-  const pts=_ptResolve(L,tpl,false).map(p=>({id:p.added?'d_'+uid():p.id,title:p.title||'',text:p.text}));
+  const pts=_ptResolve({...L,noFamily:false},tpl,false).map(p=>({id:p.added?'d_'+uid():p.id,title:p.title||'',text:p.text}));
   const sid='ps_'+uid(); if(!S.ptSets)S.ptSets={}; if(!S.ptDefault)S.ptDefault={};
   S.ptSets[sid]={tpl,created:today(),by:user,points:pts}; S.ptDefault[tpl]=sid;
   if(!l.pt)l.pt={};
@@ -3378,7 +3393,7 @@ function _applyTemplatePointOverrides(L,tpl,html){
   const overrides=L.templatePointOverrides||{};
   Object.keys(overrides).filter(k=>k.indexOf(tpl+'_')===0).forEach(k=>{
     const n=parseInt(k.split('_')[1],10);
-    const text=(overrides[k]||'').trim();
+    const text=_famTxt(L,(overrides[k]||'').trim());
     if(!n||!text)return;
     const re=new RegExp('<li>(?:<span class="deed-cl">)?'+n+'[\\).][\\s\\S]*?<\\/li>');
     if(text==='__REMOVED__'){
@@ -3578,7 +3593,7 @@ ${_inventoryHTML(L)}${_idPagesHTML(L,t)}`);
 <p style="text-align:center;font-weight:700;">AND</p>
 <p>${lesseeLine} (hereinafter ${isJoint?'jointly ':''}called the <strong>"LESSEE${isJoint?'S':''}"</strong> which expression includes successors and assigns) of the <strong>Other Part</strong>.</p>
 <p>WHEREAS the LESSOR has undisputed legal possession of the residential premises at <strong>${propDesc}</strong></p>
-<p>And whereas, the LESSEE${isJoint?'S':''} ${isJoint?'are':'is'} desirous of taking the said Property on rent for the use of <strong>${lesseeAllNames}</strong> and family members and LESSOR has agreed to let out the said premises.</p>
+<p>And whereas, the LESSEE${isJoint?'S':''} ${isJoint?'are':'is'} desirous of taking the said Property on rent for the use of <strong>${lesseeAllNames}</strong>${L.noFamily?'':' and family members'} and LESSOR has agreed to let out the said premises.</p>
 <p style="text-align:center;font-weight:700;text-decoration:underline;margin-top:28px;margin-bottom:12px;">NOW THIS LEASE AGREEMENT WITNESSETH AS FOLLOWS:</p>
 ${_ptOn(L,'lease')?_ptListHTML(L,'lease',_ctx):`<ol>
 <li>1. That the LESSOR has agreed to lease out the above described premises to the LESSEE${isJoint?'S':''} at the rent of <strong>Rs. ${Number(L.rentAmt||0).toLocaleString('en-IN')}/- per month (Rupees ${rentWords})</strong>${rentBracketStr}, ${chargesExcludedStr}, for a period of <strong>${tenure} months</strong> commencing from <strong>${fmtDeedDate(L.startDate)}</strong> to <strong>${fmtDeedDate(L.leaseEnd)}</strong>.${meterNote}</li>
@@ -3591,7 +3606,7 @@ ${_ptOn(L,'lease')?_ptListHTML(L,'lease',_ctx):`<ol>
 <li>8. That the LESSEE${isJoint?'S':''} shall not make any additions, alterations or structural changes in the said premises without prior written consent of the LESSOR.</li>
 <li>9. That all day-to-day minor repairs shall be carried out by the LESSEE${isJoint?'S':''} at their own cost and all major repairs shall be carried out by the LESSOR.</li>
 <li>10. That the LESSOR will ensure to the LESSEE${isJoint?'S':''} peaceful and uninterrupted enjoyment of the premises during the term of this lease.</li>
-<li>11. That the LESSEE${isJoint?'S':''} shall exclusively use the said floor for <strong>${L.purpose||'residential'}</strong> purposes. The premises shall be used only by <strong>${lesseeAllNames}</strong> and family members.</li>
+<li>11. That the LESSEE${isJoint?'S':''} shall exclusively use the said floor for <strong>${L.purpose||'residential'}</strong> purposes. The premises shall be used only by <strong>${lesseeAllNames}</strong>${L.noFamily?'':' and family members'}.</li>
 <li>12. That the LESSEE${isJoint?'S':''} shall not keep combustible materials, cause nuisance to neighbours, or violate any building rules and bye-laws of the concerned Association/Society.</li>
 <li>13. The LESSEE${isJoint?'S':''} shall be liable for any breakage, damages or repairs to sanitary, electrical, air-conditioning, plumbing and other fittings. At occupation, the LESSEE${isJoint?'S':''} shall confirm all fittings are in working condition and restore them on vacating (normal wear and tear excepted).</li>
 <li>14. <span class="deed-cl">Inspection:</span> The LESSEE${isJoint?'S':''} shall permit the LESSOR or his representatives to inspect the premises at reasonable hours.</li>
@@ -3608,7 +3623,7 @@ ${_ptOn(L,'lease')?_ptListHTML(L,'lease',_ctx):`<ol>
 <li>25. The cost of stamp papers and registration charges shall be shared between LESSEE and LESSOR in ratio of <strong>${L.stampSplit||'70:30'}</strong>.</li>
 <li>26. On termination, the LESSEE${isJoint?'S':''} shall peacefully hand over vacant possession. In case of failure or overstay, the LESSEE${isJoint?'S':''} shall pay <strong>Rs. ${Number(L.overstayPenalty||3000).toLocaleString('en-IN')}/- (${toWords(L.overstayPenalty||3000)}) per day</strong> in addition to monthly rent.</li>
 <li>27. The LESSEE${isJoint?'S':''} shall get the entire property repainted before handing over possession to the LESSOR.</li>
-<li>28. The LESSEE${isJoint?'S':''} shall not sublet the premises or allow any person other than <strong>${lesseeAllNames}</strong> and family members to occupy it.</li>
+<li>28. The LESSEE${isJoint?'S':''} shall not sublet the premises or allow any person other than <strong>${lesseeAllNames}</strong>${L.noFamily?'':' and family members'} to occupy it.</li>
 <li>29. The premises shall be used for <strong>${L.purpose||'Residence'}</strong> only. No commercial or illegal activities will be conducted.</li>
 <li>30. All Rules, Regulations and Bye-Laws of Municipal Committee or any local authority having jurisdiction over the demised premises shall be complied with by the LESSEE${isJoint?'S':''}.</li>
 ${L.customClauses&&L.customClauses.length?L.customClauses.map((c,i)=>`<li>${31+i}. ${c.title?`<span class="deed-cl">${c.title}:</span> `:''}${c.text}</li>`).join(''):''}
@@ -3709,15 +3724,15 @@ function _renderTenancyDeed(L,landlord,tenantList,prop,propDesc,tenure,rentWords
 <p>AND WHEREAS ${TN} ${multiT?'have':'has'} approached ${OW} and requested to let out the Said Property, along with the fixtures listed in Clause 2, for ${(L.purpose||'residential').toLowerCase()} use, and ${OW} ${multiO?'have':'has'} agreed on the terms and conditions set out below.</p>
 <p><strong>NOW THIS DEED WITNESSETH AND IT IS HEREBY AGREED BY AND BETWEEN THE PARTIES AS FOLLOWS:</strong></p>
 ${_ptOn(L,'tenancy')?_ptListHTML(L,'tenancy',_tctx):`<ol>
-${cl(1,'Grant and Term',`${OW} hereby let${multiO?'':'s'} out the Said Property, together with the fixtures listed in Clause 2, strictly for ${(L.purpose||'residential').toLowerCase()} use by ${tNames} along with ${his} family members, and friends, relatives and guests visiting temporarily, for a period of <strong>${tenure} months commencing from ${D(L.startDate)} and ending on ${D(L.leaseEnd)}</strong>. If the tenancy is further extended, the rent shall be escalated by <strong>${_escTxt(L,'10')}</strong>, as mutually agreed. This tenancy is a temporary arrangement and shall stand ipso facto determined on the expiry of the said term.`)}
+${cl(1,'Grant and Term',`${OW} hereby let${multiO?'':'s'} out the Said Property, together with the fixtures listed in Clause 2, strictly for ${(L.purpose||'residential').toLowerCase()} use by ${tNames} along with ${L.noFamily?'':his+' family members, and '}friends, relatives and guests visiting temporarily, for a period of <strong>${tenure} months commencing from ${D(L.startDate)} and ending on ${D(L.leaseEnd)}</strong>. If the tenancy is further extended, the rent shall be escalated by <strong>${_escTxt(L,'10')}</strong>, as mutually agreed. This tenancy is a temporary arrangement and shall stand ipso facto determined on the expiry of the said term.`)}
 ${cl(2,'Interior Fixtures',`The following fixtures are let out along with the Said Property:${fixtures}`)}
 ${cl(3,'Rent, Maintenance and Payment',`${TN} shall pay to ${OW} a monthly rent of <strong>Rs. ${amt(L.rentAmt)}/- (Rupees ${rentWords})</strong>${rentBracketStr}, ${maint}, with effect from the date of handing over possession${L.handoverDate?' ('+D(L.handoverDate)+')':''} until the date of handing back vacant possession. The maintenance charges are variable and subject to revision from time to time, as agreed amongst the owners or occupiers of the building. The rent and maintenance shall be paid <strong>in advance by the ${L.paymentDueDate||'7'}th day of every calendar month</strong>. ${TN} may avail a grace period of a maximum of <strong>${grace} days</strong> for a valid reason; any delay beyond the grace period shall attract interest <strong>@ ${intr}% per annum</strong> on the amount due, if so allowed by ${OW}.`)}
 ${cl(4,'Lock-in and Notice by Tenant',`There shall be a lock-in period of <strong>${lockIn} months</strong> from the commencement of this tenancy. If ${TN} ${multiT?'vacate':'vacates'} before the expiry of the lock-in period, ${he} shall be liable to pay the rent and maintenance charges for a minimum period of ${lockIn} months, inclusive of the amount already paid, unless an eviction notice has been served by ${OW} before the expiry of the lock-in period. ${TN} shall give advance notice of <strong>${tNotice}</strong> to vacate the Said Property${lieu?`, or pay ${lieu} in lieu of such notice`:''}.`)}
 ${cl(5,'Security Deposit',`${TN} ${multiT?'have':'has'} kept with ${OW} a sum of <strong>Rs. ${amt(L.secAmt)}/- (Rupees ${secWords})</strong> as security for the payments and the observance of the covenants herein, to be refunded without any interest on the determination of the tenancy, upon ${TN} surrendering physical possession of the Said Property along with all the fixtures listed in Clause 2. The refund shall be subject to deductions for arrears of rent and charges under Clause 3, unpaid electricity and water bills, and any damage or loss to the Said Property or its fixtures, or as otherwise permitted in law.`)}
 ${cl(6,`${O} Not Liable`,`${OW} shall not be held responsible for any accidental damage, injury or loss of life due to any unforeseen circumstances, natural calamities, etc.`)}
 ${cl(7,'Electricity and Water',`${TN} shall pay ${elec}, during the currency of this tenancy and for any period of unauthorised occupation after its determination for any reason whatsoever.${meterNote}`)}
-${cl(8,'Use of the Property',`${TN} shall not keep or store any goods or material of a combustible or explosive nature, nor cause any nuisance or annoyance to the neighbours or other occupants of the building. ${TN} ${multiT?'confirm':'confirms'} that the Said Property shall be used for ${(L.purpose||'residential').toLowerCase()} purposes only, by ${tNames} along with ${his} family members, and friends, relatives and guests visiting temporarily.`)}
-${cl(9,'Termination for Default',`Notwithstanding anything contained herein, in case of default in any payment due to ${OW}, use of the Said Property for any purpose other than ${(L.purpose||'residential').toLowerCase()}, or its use by anyone other than the family members and guests of ${TN}, ${OW} shall be entitled at ${ownHis} absolute discretion to determine the tenancy and re-occupy the Said Property with all fixtures, without any liability on that account and notwithstanding any intermediate negotiations or waiver of breach. In such an event, ${TN} shall surrender the Said Property and all fixtures intact, in working and usable condition.`)}
+${cl(8,'Use of the Property',`${TN} shall not keep or store any goods or material of a combustible or explosive nature, nor cause any nuisance or annoyance to the neighbours or other occupants of the building. ${TN} ${multiT?'confirm':'confirms'} that the Said Property shall be used for ${(L.purpose||'residential').toLowerCase()} purposes only, by ${tNames} along with ${L.noFamily?'':his+' family members, and '}friends, relatives and guests visiting temporarily.`)}
+${cl(9,'Termination for Default',`Notwithstanding anything contained herein, in case of default in any payment due to ${OW}, use of the Said Property for any purpose other than ${(L.purpose||'residential').toLowerCase()}, or its use by anyone other than ${L.noFamily?TN+' and visiting guests':'the family members and guests of '+TN}, ${OW} shall be entitled at ${ownHis} absolute discretion to determine the tenancy and re-occupy the Said Property with all fixtures, without any liability on that account and notwithstanding any intermediate negotiations or waiver of breach. In such an event, ${TN} shall surrender the Said Property and all fixtures intact, in working and usable condition.`)}
 ${cl(10,'Alterations and Removable Fittings',`${TN} shall not make any addition or alteration to the Said Property or the fixtures listed in Clause 2, shall maintain them at ${his} own cost, and shall return them intact on the expiry or earlier determination of the tenancy, reimbursing all damages, if any. However, ${TN} may during the tenancy install temporary fixtures and electrical fittings not permanently attached to the structure, such as wall art, décor, hangings, counters, CCTV cameras and power backup units, which can be removed without material damage to the structure and fixtures of the Said Property.`)}
 ${cl(11,'No Other Right or Interest',`This tenancy shall not be construed to create any right or interest in the Said Property in favour of ${TN} other than the right to physical possession for the purpose stated herein. This possessory right shall at all times remain subject to the constructive possession of ${OW}.`)}
 ${cl(12,'Ownership Disputes',`In case of any dispute regarding the ownership of the Said Property, ${TN} shall not be entitled to proceed legally against any person or institution, including ${OW}. ${TN} shall not, by action or inaction, do anything adverse to the rights and interests of ${OW}, in collusion with any third party or institution. Only ${OW} shall be entitled to initiate or respond to any legal action by or against any third party or institution.`)}
