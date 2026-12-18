@@ -3119,7 +3119,25 @@ function _buildInventory(){
         <td><button class="btn btn-red btn-xs" onclick="_deleteInvItem(${i})">🗑</button></td>
       </tr>`).join('')}</tbody>
     </table></div>
-  </div>`:`<div class="empty"><div class="empty-icon">📦</div><div class="empty-text">No inventory items added yet</div></div>`}`;
+  </div>`:`<div class="card">
+    <div class="card-body">
+      <label style="display:flex;gap:10px;align-items:flex-start;cursor:pointer;">
+        <input type="checkbox" class="cl-check" id="invBlank" style="margin-top:1px;" ${l.annexBlank?'checked':''} onchange="_toggleAnnexBlank(this.checked)"/>
+        <span style="font-size:13px;line-height:1.5;"><strong>List not ready? Attach a blank Annexure-A</strong><br/><span style="font-size:12px;color:var(--ink2);">Prints one page with empty rows (item, qty, condition, remarks) and signature lines, to fill by hand. The deed will say "as per Annexure-A attached". If you add items above later, the typed list prints instead.</span></span>
+      </label>
+      ${l.annexBlank?'<div style="margin-top:10px;font-size:12px;font-weight:600;color:var(--green);">✅ Blank Annexure-A will print with this lease. Fill it before anyone signs, and strike out unused rows.</div>':''}
+    </div>
+  </div>`}`;
+}
+
+// No list yet → one blank Annexure-A page prints with the deed (saved on the lease as annexBlank; ignored once items are added)
+function _annexBlankOn(L){ return !!(L&&L.annexBlank)&&!(L.inventory&&L.inventory.length); }
+function _toggleAnnexBlank(on){
+  const l=_getActiveLease(true);
+  l.annexBlank=!!on;
+  if(window._printL)window._printL.annexBlank=l.annexBlank;      // so Print / Word straight from this tab are right too
+  _syncLeaseBack(l); if(_curLeaseId)sched();
+  _buildInventory(); toast(on?'✅ Blank Annexure-A will be attached':'Blank Annexure-A removed');
 }
 
 function _addInvItem(){
@@ -3429,7 +3447,8 @@ function _renderDeedHTML0(L){
     rentBracketStr=` (${L.rentBracketText})`;
   }
   const furnishedLabel=L.furnished==='fully'?'Fully Furnished':L.furnished==='semi'?'Semi Furnished':'';
-  const furnishedSuffix=furnishedLabel?(`, ${furnishedLabel}${L.inventory&&L.inventory.length?' as per Annexure A attached':''}`):'';
+  const furnishedSuffix=furnishedLabel?(`, ${furnishedLabel}${L.inventory&&L.inventory.length?' as per Annexure A attached':_annexBlankOn(L)?' as per Annexure-A attached':''}`)
+    :_annexBlankOn(L)?', with furniture, fixtures and fittings as per Annexure-A attached':'';
   // Address first, then floor/type, then area, then rooms
   const propDesc=`${prop.address||'_______'}`
     +`${prop.floor?', consisting of '+prop.floor:''}${furnishedSuffix}`
@@ -3655,6 +3674,7 @@ function _renderTenancyDeed(L,landlord,tenantList,prop,propDesc,tenure,rentWords
   const inv=L.inventory||[];
   const fixtures=inv.length
     ?inv.map((i,k)=>`<br/>(${['i','ii','iii','iv','v','vi','vii','viii','ix','x','xi','xii','xiii','xiv','xv','xvi','xvii','xviii','xix','xx'][k]||(k+1)}) ${(parseInt(i.qty)||1)>1?i.qty+' Nos. of ':''}${String((i.item||'')+(i.note?' ('+i.note+')':'')).trim().replace(/[.;,\s]+$/,'')}${k===inv.length-1?'.':';'}`).join('')
+    :_annexBlankOn(L)?' As per the list in Annexure-A attached, signed by both parties.'
     :' As per the list signed separately by both parties.';
 
   const maint=L.rentInclusive==='inclusive'
@@ -3720,12 +3740,41 @@ ${L.customClauses&&L.customClauses.length?L.customClauses.map((c,i)=>`<li><span 
   <div class="deed-sig-blk"><strong>${T.toUpperCase()} (Second Part)</strong><br/>${sigTenants}</div>
 </div>
 </div>
-${_idPagesHTML(L,false)}`).replace(/(<\/span> |\. )the (Owners?|Tenants?)\b/g,'$1The $2');
+${_annexBlankOn(L)?_annexBlankHTML(L):''}${_idPagesHTML(L,false)}`).replace(/(<\/span> |\. )the (Owners?|Tenants?)\b/g,'$1The $2');
+}
+
+// Blank Annexure-A to fill by hand: fits one A4 page (fewer rows when many people sign)
+function _annexBlankHTML(L){
+  const {landlords,tenants}=_leaseParties(L), R=_tplRoles(L.template);
+  const nm=p=>_h(p&&p.partyType==='firm'&&p.firmName?`M/s ${p.firmName} (through ${p.name||'_______'})`:(p&&p.name)||'_______');
+  const own=L.template==='tenancy'?landlords:landlords.slice(0,1);      // joint owners sign only in the tenancy deed
+  const ll=own.length?own:[{}], tt=tenants.length?tenants:[{}];
+  const role=(w,a)=>w.toUpperCase()+(a.length>1?'S':'');
+  const prop=(S.properties||[]).find(p=>p.id===L.propertyId)||{};
+  const doc=L.template==='ll'?'Leave and License Agreement':L.template==='tenancy'?'Deed of Rent / Tenancy Agreement':'Lease Deed';
+  const rows=Math.max(6,Math.min(20,Math.floor(24-1.4*(ll.length+tt.length))));
+  const cg=w=>'<colgroup>'+w.map(x=>`<col style="width:${x}%"/>`).join('')+'</colgroup>', td='style="height:26px;padding:0 8px;"', sg='style="height:34px;padding:0 8px;"';
+  const c1=[8,42,10,18,22], c2=[18,44,38];
+  return`
+<div class="deed-pg" style="line-height:1.5;">
+  <h2>ANNEXURE-A</h2>
+  <h3>LIST OF FURNITURE, FIXTURES AND FITTINGS</h3>
+  <p style="margin-bottom:8px;">Forming part of the ${doc} dated <strong>${fmtDeedDate(L.agrDate)}</strong> between ${ll.map(nm).join(', ')} (${role(R.l,ll)}) and ${tt.map(nm).join(', ')} (${role(R.t,tt)}) for ${_h(prop.address||'_______')}.</p>
+  <table class="inv-table inv-blank" data-cols="${c1}" data-rowpx="26" style="margin-top:0;table-layout:fixed;">${cg(c1)}
+    <thead><tr><th ${td}>#</th><th ${td}>Item</th><th ${td}>Qty</th><th ${td}>Condition</th><th ${td}>Remarks</th></tr></thead>
+    <tbody>${Array.from({length:rows},(_,i)=>`<tr><td ${td}>${i+1}</td><td ${td}></td><td ${td}></td><td ${td}></td><td ${td}></td></tr>`).join('')}</tbody>
+  </table>
+  <p style="margin-top:10px;margin-bottom:8px;">The above items have been handed over by the ${role(R.l,ll)} and received by the ${role(R.t,tt)} in the condition stated above.</p>
+  <table class="inv-table inv-blank" data-cols="${c2}" data-rowpx="34" style="margin-top:0;table-layout:fixed;">${cg(c2)}
+    <thead><tr><th ${td}>Party</th><th ${td}>Name</th><th ${td}>Signature</th></tr></thead>
+    <tbody>${[...ll.map(p=>[R.l,p]),...tt.map(p=>[R.t,p])].map(([w,p])=>`<tr><td ${sg}>${w}</td><td ${sg}>${nm(p)}</td><td ${sg}></td></tr>`).join('')}</tbody>
+  </table>
+</div>`;
 }
 
 function _inventoryHTML(L){
   const inv=L.inventory||[];
-  if(!inv.length)return'';
+  if(!inv.length)return _annexBlankOn(L)?_annexBlankHTML(L):'';
   return`
 <div class="deed-pg">
   <h2>ANNEXURE A — INVENTORY</h2>
@@ -4019,7 +4068,7 @@ async function deedToDocx(root,opt){
   const cellXml=(w,borders,inner,mar,shade)=>'<w:tc><w:tcPr><w:tcW w:w="'+w+'" w:type="dxa"/>'
     +'<w:tcBorders>'+['top','left','bottom','right'].map(s=>borders[s]?'<w:'+s+' w:val="single" w:sz="6" w:space="0" w:color="333333"/>':'<w:'+s+' w:val="nil"/>').join('')+'</w:tcBorders>'
     +(shade?'<w:shd w:val="clear" w:color="auto" w:fill="'+shade+'"/>':'')
-    +'<w:tcMar><w:top w:w="'+(mar.t||0)+'" w:type="dxa"/><w:left w:w="'+(mar.l||0)+'" w:type="dxa"/><w:bottom w:w="'+(mar.b||0)+'" w:type="dxa"/><w:right w:w="'+(mar.r||0)+'" w:type="dxa"/></w:tcMar>'
+    +'<w:tcMar><w:top w:w="'+(mar.t||0)+'" w:type="dxa"/><w:left w:w="'+(mar.l||0)+'" w:type="dxa"/><w:bottom w:w="'+(mar.b||0)+'" w:type="dxa"/><w:right w:w="'+(mar.r||0)+'" w:type="dxa"/></w:tcMar>'+(mar.v?'<w:vAlign w:val="center"/>':'')
     +'</w:tcPr>'+(inner||P(''))+'</w:tc>';
   const tableXml=(cols,rowsXml)=>'<w:tbl><w:tblPr><w:tblW w:w="'+cols.reduce((a,b)=>a+b,0)+'" w:type="dxa"/>'
     +'<w:tblBorders><w:top w:val="nil"/><w:left w:val="nil"/><w:bottom w:val="nil"/><w:right w:val="nil"/><w:insideH w:val="nil"/><w:insideV w:val="nil"/></w:tblBorders>'
@@ -4048,10 +4097,12 @@ async function deedToDocx(root,opt){
     const rows=[...el.querySelectorAll('tr')]; if(!rows.length)return;
     const head=[...rows[0].children];
     const wts=head.map(h=>/^\s*(#|no\.?|s\.?\s*no\.?)\s*$/i.test(h.textContent)?0.4:(/desc|item|name|particular/i.test(h.textContent)?2:1));
-    const sum=wts.reduce((a,b)=>a+b,0)||1, cols=wts.map(w=>Math.floor(CW*w/sum));
+    const dc=(el.getAttribute('data-cols')||'').split(',').map(Number), W=dc.length===wts.length&&dc.every(x=>x>0)?dc:wts;
+    const rh=Number(el.getAttribute('data-rowpx'))||0, rowH=ri=>rh?'<w:trHeight w:val="'+tw(px(ri?rh:26))+'" w:hRule="exact"/>':'', mv=rh?0:mm(1);
+    const sum=W.reduce((a,b)=>a+b,0)||1, cols=W.map(w=>Math.floor(CW*w/sum));
     const all={top:1,left:1,bottom:1,right:1};
-    body.push(tableXml(cols,rows.map((tr,ri)=>'<w:tr><w:trPr><w:cantSplit/>'+(ri===0&&tr.querySelector('th')?'<w:tblHeader/>':'')+'</w:trPr>'
-      +[...tr.children].map((td,ci)=>cellXml(cols[ci]||cols[0],all,cellLines(td,'left',{fmt:{b:td.tagName==='TH',size:Math.round(px(12)*2)}})||P(''),{t:mm(1),b:mm(1),l:mm(2),r:mm(2)},td.tagName==='TH'?'F0F0F0':'')).join('')+'</w:tr>').join('')));
+    body.push(tableXml(cols,rows.map((tr,ri)=>'<w:tr><w:trPr><w:cantSplit/>'+rowH(ri)+(ri===0&&tr.querySelector('th')?'<w:tblHeader/>':'')+'</w:trPr>'
+      +[...tr.children].map((td,ci)=>cellXml(cols[ci]||cols[0],all,cellLines(td,'left',{fmt:{b:td.tagName==='TH',size:Math.round(px(12)*2)}})||P(''),{t:mv,b:mv,l:mm(2),r:mm(2),v:rh},td.tagName==='TH'?'F0F0F0':'')).join('')+'</w:tr>').join('')));
     body.push(P('',{after:tw(6)}));
   };
   const walk=el=>{
