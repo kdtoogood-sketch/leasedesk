@@ -4366,9 +4366,10 @@ function _mSetupRender(title){
     <div class="frow1"><label class="flabel">Building name *</label><input class="finput" id="m_name" value="${_h(d.name)}" placeholder="e.g. E-197 Sushant Lok II" oninput="_mDraft.name=this.value"/></div>
     ${props.length?`<div class="frow1"><label class="flabel">Or pick from Properties</label><select class="fselect" onchange="if(this.value){const p=S.properties.find(x=>x.id===this.value);_mDraft.name=_mDraft.name||((p.name||'').split(',')[0]);document.getElementById('m_name').value=_mDraft.name;}"><option value="">—</option>${props.map(p=>`<option value="${p.id}">${_h(p.name||String(p.address||'').slice(0,40))}</option>`).join('')}</select></div>`:''}
     <div class="frow">
-      <div><label class="flabel">Rate per unit (₹) *</label><input class="finput" id="m_rate" type="number" step="0.01" value="${_h(String(d.rate||''))}" placeholder="e.g. 8.50" oninput="_mDraft.rate=this.value"/></div>
+      <div><label class="flabel">Rate per unit (₹) *</label><input class="finput" id="m_rate" type="number" step="0.01" value="${_h(String(d.rate||''))}" placeholder="e.g. 8.50" oninput="_mDraft.rate=this.value;_mRateNote()"/></div>
       <div><label class="flabel">Opening sub-meter reading</label><input class="finput" id="m_open" type="number" value="${_h(String(d.openingReading||''))}" placeholder="e.g. 12340" oninput="_mDraft.openingReading=this.value" ${(d.readings||[]).length?'disabled title="Already has monthly readings"':''}/></div>
     </div>
+    <div id="m_rate_note"></div>
     <div class="frow1"><label class="flabel">Opening reading taken on</label><input class="finput" id="m_odate" type="date" value="${_h(d.openingDate||'')}" oninput="_mDraft.openingDate=this.value" ${(d.readings||[]).length?'disabled':''}/></div>
     <div style="font-size:12px;font-weight:700;margin:6px 0 6px;">Floors & shares <span style="font-weight:600;color:${Math.abs(sum-100)<0.01?'var(--green)':'var(--red)'};">(total ${sum}%)</span></div>
     ${d.floors.map((f,i)=>`<div style="border:1px solid var(--border);border-radius:9px;padding:8px;margin-bottom:6px;background:${f.id===d.collectorId?'var(--orange-dim)':'var(--white)'};">
@@ -4399,6 +4400,17 @@ function _mSetupRender(title){
     </div>
     <div class="frow1"><label class="flabel">Payments go to (shown in the message)</label><input class="finput" id="m_payto" value="${_h(d.payTo||'')}" placeholder="e.g. Mr. Shirish Setia (First Floor) — UPI 98xxxxxx" oninput="_mDraft.payTo=this.value"/></div>`,
     `<button class="btn btn-ghost" onclick="closeM()">Cancel</button><button class="btn btn-orange" onclick="saveMeterSetup()">Save Building</button>`);
+  _mRateNote();
+}
+// rate changed while bills exist → offer to recalculate every existing bill at the new rate
+function _mRateNote(){
+  const box=document.getElementById('m_rate_note'), d=_mDraft; if(!box||!d)return;
+  const rs=d.readings||[], nr=Number(d.rate);
+  const differ=rs.filter(r=>Number(r.rate)!==nr);
+  if(!(nr>0)||!differ.length){ box.innerHTML=''; d._rerate=false; return; }
+  box.innerHTML=`<label style="display:flex;gap:8px;align-items:flex-start;font-size:12px;background:var(--orange-dim);border-radius:9px;padding:8px 10px;margin:-4px 0 10px;cursor:pointer;">
+    <input type="checkbox" ${d._rerate?'checked':''} onchange="_mDraft._rerate=this.checked" style="margin-top:2px;"/>
+    <span><b>Also recalculate all ${differ.length} existing bill${differ.length>1?'s':''} at ₹${nr}/unit</b><br/><span style="color:var(--muted);">Units stay the same; amounts and every floor's share are worked out again. Leave unticked to use the new rate only from the next reading.</span></span></label>`;
 }
 function _mOwnerChange(i){
   const f=_mDraft.floors[i], d=_lv('m_oc_d_'+i), n=_lv('m_oc_n_'+i).trim(), p=_lv('m_oc_p_'+i).trim();
@@ -4424,6 +4436,15 @@ function saveMeterSetup(){
   if(Math.abs(sum-100)>0.5){toast('❌ Shares add up to '+sum+'% — make them 100%');return;}
   for(const f of d.floors){ let p=''; for(const o of (f.prevOwners||[])){ if(!o.until){toast('❌ '+f.name+': previous owner needs a "till" date');return;} if(p&&o.until<=p){toast('❌ '+f.name+': owner dates must go forward');return;} p=o.until; } }
   if(!S.meters)S.meters=[];
+  if(d._rerate&&(d.readings||[]).length){
+    const nr=Number(d.rate), paid=d.readings.some(r=>Object.keys(r.paid||{}).some(k=>!k.startsWith(d.collectorId)));
+    if(paid&&!confirm('Some shares are already marked paid. Recalculating changes those amounts too — the paid ticks stay. Continue?'))return;
+    let before=0, after=0;
+    d.readings.forEach(r=>{ before+=Number(r.amount)||0; r.rate=nr; r.amount=Math.round(Number(r.units)*nr); r.shares=_mSplit(r.amount,d.floors); after+=r.amount; });
+    actLog(`Common meter — ${d.name}: all bills recalculated at ₹${nr}/unit (${_mInr(before)} → ${_mInr(after)})`);
+    toast(`🔁 ${d.readings.length} bills recalculated: ${_mInr(before)} → ${_mInr(after)}`);
+  }
+  delete d._rerate;
   if(d.id){ const i=S.meters.findIndex(x=>x.id===d.id); if(i>=0)S.meters[i]=d; }
   else { d.id='m_'+uid(); d.readings=[]; d.createdAt=today(); d.createdBy=user; S.meters.push(d); }
   actLog('Common meter saved — '+d.name); sched(); closeM(); renderMeters(); toast('✅ Building saved');
