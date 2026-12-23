@@ -4344,6 +4344,7 @@ function renderMeters(){
           ${l?`<button class="btn btn-ghost btn-sm" onclick="openMeterBill('${m.id}','${l.id}')">📄 Last Bill</button>`:''}
           ${(m.readings||[]).length?`<button class="btn btn-ghost btn-sm" onclick="openMeterHistory('${m.id}')">🕑 History (${m.readings.length})</button>`:''}
           ${(m.readings||[]).length?`<button class="btn btn-ghost btn-sm" onclick="openOwnerStatements('${m.id}')">👤 Owner statements</button>`:''}
+          ${(m.readings||[]).length?`<button class="btn btn-ghost btn-sm" onclick="openFullStatement('${m.id}','')">📑 Full statement</button>`:''}
         </div>
       </div></div>`;
   }).join(''):`<div class="empty"><div class="empty-icon">⚡</div><div class="empty-text">No buildings yet. Tap “+ Add Building” to set one up.</div></div>`}`;
@@ -4583,6 +4584,65 @@ function _mStmtPdf(id,fid,okey){
     +'<table><thead><tr><th>Period</th><th style="text-align:right;">Readings</th><th style="text-align:right;">Bill</th><th style="text-align:center;">Share</th><th style="text-align:right;">Amount</th><th style="text-align:center;">Status</th></tr></thead><tbody>'+rows
     +'<tr class="tot"><td colspan="4">Total due</td><td style="text-align:right;">'+_mInr(st.due)+'</td><td></td></tr></tbody></table>'
     +'<div class="foot">Please pay to '+_h(m.payTo||'the floor with the meter')+'.</div>'
+    +'<script>setTimeout(function(){window.print();},400);<\/script></body></html>';
+  const w=window.open('','_blank');
+  if(w){w.document.open();w.document.write(html);w.document.close();}
+  else{const u=URL.createObjectURL(new Blob([html],{type:'text/html'}));window.open(u,'_blank');toast('ℹ️ If nothing opened, allow pop-ups');}
+}
+// ── full statement: every bill from the start (or up to a chosen reading), each floor/owner's share, paid and due ──
+let _mFullUpto='';
+function _mFull(m,upto){
+  const rs=(m.readings||[]).filter(r=>!upto||r.date<=upto);
+  const owners=[]; m.floors.forEach(f=>_mOwners(f).forEach(o=>owners.push({f,o,billed:0,paid:0,due:0})));
+  const key=(f,o)=>owners.find(x=>x.f.id===f.id&&x.o.key===o.key);
+  rs.forEach(r=>m.floors.forEach(f=>_mParts(m,r,f).forEach(p=>{ const x=key(f,p.o); x.billed+=p.amount;
+    if(f.id===m.collectorId||_mIsPaid(r,p.paidKey)) x.paid+=p.amount; else x.due+=p.amount; })));
+  return {rs,owners:owners.filter(x=>x.billed),total:rs.reduce((a,r)=>a+r.amount,0),units:rs.reduce((a,r)=>a+Number(r.units||0),0),
+    due:owners.filter(x=>x.f.id!==m.collectorId).reduce((a,x)=>a+x.due,0)};
+}
+function _mFullMsg(m,fs){
+  const coll=m.floors.find(f=>f.id===m.collectorId), first=fs.rs[0], last=fs.rs[fs.rs.length-1];
+  const ol=x=>(x.o.old||(x.f.prevOwners||[]).length)?' — '+_mOwnerLabel(x.f,x.o):(x.o.person?' ('+x.o.person+')':'');
+  return `⚡ *Common Area & Lift Electricity — Full Statement*\n*${m.name}*\n${_mD(first.prevDate)} to ${_mD(last.date)}\n\n`
+    +`Sub-meter: ${_mNum(first.prev)} → ${_mNum(last.reading)} = *${_mNum(+fs.units.toFixed(2))} units*\nRate ₹${m.rate}/unit · shared ${m.floors.map(f=>f.share+'%').every((v,i,a)=>v===a[0])?'equally ('+m.floors[0].share+'% each)':'by floor share'}\n\n`
+    +`*Bills:*\n`+fs.rs.map(r=>`• ${_mPeriod(r)}: ${_mNum(r.prev)} → ${_mNum(r.reading)} = ${_mNum(r.units)} units = ${_mInr(r.amount)}`).join('\n')
+    +`\n*Total: ${_mInr(fs.total)}*\n\n`
+    +`*Each floor's share:*\n`+fs.owners.map(x=>`• ${x.f.name}${ol(x)} — ${_mInr(x.billed)}`+(x.f.id===m.collectorId?' _(meter on this floor — pays the main bill)_':(x.due?(x.paid?` · paid ${_mInr(x.paid)} · *due ${_mInr(x.due)}*`:` · *due ${_mInr(x.due)}*`):' · paid ✅'))).join('\n')
+    +(fs.due?`\n\n*Total due to ${coll?coll.name:'the floor with the meter'}: ${_mInr(fs.due)}*`:'\n\nAll shares are paid ✅')
+    +`\n\nPlease pay to ${m.payTo||((coll?coll.name:'')+(coll&&coll.person?' — '+coll.person:''))||'the floor with the meter'}. Thank you 🙏`;
+}
+function openFullStatement(id,upto){
+  const m=_mGet(id); if(!m||!(m.readings||[]).length)return;
+  if(upto!==undefined)_mFullUpto=upto; if(_mFullUpto&&!m.readings.some(r=>r.date===_mFullUpto))_mFullUpto='';
+  const fs=_mFull(m,_mFullUpto);
+  openM('📑 Full statement — '+_h(m.name),`
+    ${m.readings.length>1?`<div class="frow1"><label class="flabel">Bills up to</label><select class="fselect" onchange="openFullStatement('${id}',this.value)"><option value="">All bills (up to ${_mD(m.readings[m.readings.length-1].date)})</option>${m.readings.slice(0,-1).map(r=>`<option value="${r.date}" ${_mFullUpto===r.date?'selected':''}>${_mD(r.date)}</option>`).join('')}</select></div>`:''}
+    <div style="font-size:12px;color:var(--ink2);margin-bottom:8px;">${_mD(fs.rs[0].prevDate)} → ${_mD(fs.rs[fs.rs.length-1].date)} · <b>${_mNum(+fs.units.toFixed(2))} units</b> · <b>${_mInr(fs.total)}</b> in ${fs.rs.length} bill${fs.rs.length>1?'s':''}</div>
+    <table class="tbl" style="margin-bottom:10px;"><thead><tr><th>Floor / owner</th><th>Share</th><th>Paid</th><th>Due</th></tr></thead><tbody>
+    ${fs.owners.map(x=>`<tr><td>${_h(x.f.name)}<div style="font-size:10px;color:var(--muted);">${_h((x.o.old||(x.f.prevOwners||[]).length)?_mOwnerLabel(x.f,x.o):(x.o.person||''))}${x.f.id===m.collectorId?' · meter':''}</div></td><td>${_mInr(x.billed)}</td><td>${x.f.id===m.collectorId?'—':_mInr(x.paid)}</td><td><b style="color:${x.due&&x.f.id!==m.collectorId?'var(--orange)':'var(--green)'};">${x.f.id===m.collectorId?'—':_mInr(x.due)}</b></td></tr>`).join('')}
+    <tr><td colspan="3"><b>Total due to the meter floor</b></td><td><b>${_mInr(fs.due)}</b></td></tr></tbody></table>
+    <div style="font-size:11px;color:var(--muted);margin-bottom:6px;">WhatsApp message (opens WhatsApp — pick the person or group):</div>
+    <textarea class="ftextarea" id="mb_msg" style="min-height:220px;font-size:12px;">${_h(_mFullMsg(m,fs))}</textarea>`,
+    `<button class="btn btn-ghost" onclick="closeM()">Close</button>
+     <button class="btn btn-ghost" onclick="_mFullPdf('${id}')">📄 PDF</button>
+     <button class="btn btn-ghost" onclick="_mCopy()">📋 Copy</button>
+     <button class="btn" style="background:#25D366;color:#fff;" onclick="window.open('https://wa.me/?text='+encodeURIComponent(document.getElementById('mb_msg').value),'_blank')">💬 WhatsApp</button>`);
+}
+function _mFullPdf(id){
+  const m=_mGet(id); const fs=_mFull(m,_mFullUpto); const coll=m.floors.find(f=>f.id===m.collectorId);
+  const ownerCols=fs.owners;
+  const head='<tr><th>Period</th><th style="text-align:right;">Readings</th><th style="text-align:right;">Units</th><th style="text-align:right;">Bill</th>'+ownerCols.map(x=>'<th style="text-align:right;">'+_h(x.f.name)+((x.o.old||(x.f.prevOwners||[]).length)?'<br/><small>'+_h(_mOwnerLabel(x.f,x.o))+'</small>':'')+'</th>').join('')+'</tr>';
+  const body=fs.rs.map(r=>'<tr><td>'+_mPeriod(r)+'</td><td style="text-align:right;">'+_mNum(r.prev)+' → '+_mNum(r.reading)+'</td><td style="text-align:right;">'+_mNum(r.units)+'</td><td style="text-align:right;">'+_mInr(r.amount)+'</td>'
+    +ownerCols.map(x=>{ const p=_mParts(m,r,x.f).find(q=>q.o.key===x.o.key); if(!p)return '<td style="text-align:right;color:#bbb;">—</td>';
+      const paid=x.f.id===m.collectorId||_mIsPaid(r,p.paidKey); return '<td style="text-align:right;">'+_mInr(p.amount)+'<br/><small>'+(x.f.id===m.collectorId?'meter':(paid?'paid':'due'))+'</small></td>'; }).join('')+'</tr>').join('');
+  const tot='<tr class="tot"><td colspan="2">Total</td><td style="text-align:right;">'+_mNum(+fs.units.toFixed(2))+'</td><td style="text-align:right;">'+_mInr(fs.total)+'</td>'+ownerCols.map(x=>'<td style="text-align:right;">'+_mInr(x.billed)+'</td>').join('')+'</tr>'
+    +'<tr class="tot"><td colspan="4">Still due</td>'+ownerCols.map(x=>'<td style="text-align:right;">'+(x.f.id===m.collectorId?'—':_mInr(x.due))+'</td>').join('')+'</tr>';
+  const html='<!DOCTYPE html><html><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>'+_h(m.name)+' — Common Electricity full statement</title><style>'
+    +'body{font-family:Arial,Helvetica,sans-serif;color:#1A1A18;margin:0;padding:24px;font-size:12px;}h1{font-size:18px;margin:0 0 2px;}.sub{color:#666;margin-bottom:14px;}'
+    +'table{width:100%;border-collapse:collapse;}th,td{border:1px solid #ccc;padding:6px;vertical-align:top;}th{background:#F4F3EF;text-align:left;font-size:11px;}small{color:#777;font-size:10px;}.tot td{font-weight:700;background:#FEF3E8;}.foot{margin-top:16px;font-size:12px;color:#444;}@page{size:A4 landscape;margin:12mm;}</style></head><body>'
+    +'<h1>Common Area & Lift Electricity — Full Statement</h1><div class="sub">'+_h(m.name)+' · '+_mD(fs.rs[0].prevDate)+' to '+_mD(fs.rs[fs.rs.length-1].date)+' · ₹'+m.rate+'/unit</div>'
+    +'<table><thead>'+head+'</thead><tbody>'+body+tot+'</tbody></table>'
+    +'<div class="foot"><b>Total due to '+_h(coll?coll.name:'the floor with the meter')+': '+_mInr(fs.due)+'</b><br/>Please pay to '+_h(m.payTo||'the floor with the meter')+'.</div>'
     +'<script>setTimeout(function(){window.print();},400);<\/script></body></html>';
   const w=window.open('','_blank');
   if(w){w.document.open();w.document.write(html);w.document.close();}
