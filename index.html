@@ -4285,6 +4285,38 @@ function _mSplit(total,floors){
   return floors.map((f,i)=>({floorId:f.id,amount:base[i]}));
 }
 
+// ── owners: floor.prevOwners=[{person,phone,until}] (oldest first); the current owner is floor.person/phone, from the last 'until'.
+//    A bill is credited to whoever owned the floor during its period; if a sale date falls inside the period it is split by days.
+function _mOwners(f){
+  const prev=f.prevOwners||[]; let from='';
+  const list=prev.map((o,i)=>{ const x={key:'o'+i,person:o.person||'',phone:o.phone||'',from,to:o.until||'',old:true}; from=o.until||from; return x; });
+  list.push({key:'cur',person:f.person||'',phone:f.phone||'',from,to:'',old:false});
+  return list;
+}
+function _mOwnerLabel(f,o){
+  if(!o.old) return (o.person||'Owner')+((f.prevOwners||[]).length&&o.from?' (from '+_mD(o.from)+')':'');
+  return (o.person||'Previous owner')+' (till '+_mD(o.to)+')';
+}
+const _mDays=(a,b)=>Math.round((new Date(b+'T00:00:00')-new Date(a+'T00:00:00'))/864e5);
+// parts of floor f's share in reading r → [{o,amount,paidKey}]
+function _mParts(m,r,f){
+  const amt=(r.shares.find(x=>x.floorId===f.id)||{}).amount||0, owners=_mOwners(f);
+  if(owners.length===1) return [{o:owners[0],amount:amt,paidKey:f.id}];
+  const a=r.prevDate||r.date, b=r.date;
+  const ov=owners.map(o=>{ const s=(!o.from||o.from<a)?a:o.from, e=(!o.to||o.to>b)?b:o.to; return Math.max(0,e>s?_mDays(s,e):0); });
+  let tot=ov.reduce((x,y)=>x+y,0);
+  if(!tot){ // zero-length period: give it to the owner on the reading date
+    const i=owners.findIndex(o=>(!o.from||o.from<b)&&(!o.to||b<=o.to)); return [{o:owners[i<0?owners.length-1:i],amount:amt,paidKey:f.id}]; }
+  const used=owners.map((o,i)=>({o,i,d:ov[i]})).filter(x=>x.d>0);
+  if(used.length===1) return [{o:used[0].o,amount:amt,paidKey:f.id}];
+  const raw=used.map(x=>amt*x.d/tot), base=raw.map(Math.floor); let left=amt-base.reduce((x,y)=>x+y,0);
+  raw.map((v,i)=>[v-base[i],i]).sort((p,q)=>q[0]-p[0]).forEach(([,i])=>{ if(left>0){base[i]++;left--;} });
+  return used.map((x,i)=>({o:x.o,amount:base[i],days:x.d,paidKey:f.id+'#'+x.o.key}));
+}
+const _mIsPaid=(r,k)=>!!(r.paid||{})[k];
+// unpaid parts of a reading (excluding the floor with the meter)
+function _mDue(m,r){ const out=[]; (m.floors||[]).forEach(f=>{ if(f.id===m.collectorId)return; _mParts(m,r,f).forEach(p=>{ if(!_mIsPaid(r,p.paidKey)) out.push({f,...p}); }); }); return out; }
+
 function renderMeters(){
   const mc=document.getElementById('mc'); const list=S.meters||[];
   mc.innerHTML=`
@@ -4295,7 +4327,8 @@ function renderMeters(){
   <div style="font-size:12px;color:var(--muted);margin-bottom:14px;">Lift & common-area electricity on one floor's meter: enter the sub-meter reading each month and send everyone their share.</div>
   ${list.length?list.map(m=>{
     const l=_mLast(m), coll=(m.floors||[]).find(f=>f.id===m.collectorId);
-    const due=l?(m.floors||[]).filter(f=>f.id!==m.collectorId&&!(l.paid||{})[f.id]):[];
+    const due=l?_mDue(m,l):[];
+    const owedAll=(m.readings||[]).reduce((t,r)=>t+_mDue(m,r).reduce((a,p)=>a+p.amount,0),0);
     return `<div class="card" style="margin-bottom:12px;">
       <div class="card-head"><div><div class="card-title">${_h(m.name)}</div>
         <div style="font-size:11px;color:var(--muted);margin-top:2px;">${(m.floors||[]).length} floors · Meter on ${_h(coll?coll.name:'—')} · ₹${_h(String(m.rate||0))}/unit</div></div>
@@ -4304,12 +4337,13 @@ function renderMeters(){
         ${l?`<div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:12px;margin-bottom:10px;">
             <div><div style="font-size:10px;color:var(--muted);font-weight:600;">LAST READING</div><b>${_mNum(l.reading)}</b> on ${_mD(l.date)}</div>
             <div><div style="font-size:10px;color:var(--muted);font-weight:600;">LAST BILL</div><b>${_mInr(l.amount)}</b> · ${_mNum(l.units)} units</div>
-            <div><div style="font-size:10px;color:var(--muted);font-weight:600;">STATUS</div>${due.length?`<b style="color:var(--orange);">${due.length} floor${due.length>1?'s':''} to pay</b>`:'<b style="color:var(--green);">All paid ✓</b>'}</div></div>`
+            <div><div style="font-size:10px;color:var(--muted);font-weight:600;">STATUS</div>${due.length?`<b style="color:var(--orange);">${due.length} to pay</b>`:'<b style="color:var(--green);">Last bill paid ✓</b>'}${owedAll?`<div style="font-size:11px;color:var(--orange);">${_mInr(owedAll)} due in all</div>`:''}</div></div>`
           :`<div style="font-size:12px;color:var(--muted);margin-bottom:10px;">Opening reading ${_mNum(m.openingReading||0)} — no monthly readings yet.</div>`}
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button class="btn btn-orange btn-sm" onclick="openMeterReading('${m.id}')">+ New Reading</button>
           ${l?`<button class="btn btn-ghost btn-sm" onclick="openMeterBill('${m.id}','${l.id}')">📄 Last Bill</button>`:''}
           ${(m.readings||[]).length?`<button class="btn btn-ghost btn-sm" onclick="openMeterHistory('${m.id}')">🕑 History (${m.readings.length})</button>`:''}
+          ${(m.readings||[]).length?`<button class="btn btn-ghost btn-sm" onclick="openOwnerStatements('${m.id}')">👤 Owner statements</button>`:''}
         </div>
       </div></div>`;
   }).join(''):`<div class="empty"><div class="empty-icon">⚡</div><div class="empty-text">No buildings yet. Tap “+ Add Building” to set one up.</div></div>`}`;
@@ -4346,7 +4380,17 @@ function _mSetupRender(title){
         <input class="finput" style="flex:1;min-width:0;" value="${_h(f.person||'')}" placeholder="Who pays (name)" oninput="_mDraft.floors[${i}].person=this.value"/>
         <input class="finput" style="width:130px;" value="${_h(f.phone||'')}" placeholder="Phone" inputmode="tel" oninput="_mDraft.floors[${i}].phone=this.value"/>
       </div>
-      <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-top:6px;cursor:pointer;"><input type="radio" name="m_coll" ${f.id===d.collectorId?'checked':''} onchange="_mDraft.collectorId='${f.id}';_mSetupRender()"/> Meter is on this floor (others pay this floor)</label>
+      ${(f.prevOwners||[]).length?`<div style="font-size:11px;color:var(--muted);margin-top:6px;">Previous owner${f.prevOwners.length>1?'s':''}:${f.prevOwners.map((o,j)=>`<div style="display:flex;gap:6px;align-items:center;margin-top:4px;"><input class="finput" style="flex:1;min-width:0;padding:6px 8px;font-size:12px;" value="${_h(o.person||'')}" placeholder="Name (optional)" oninput="_mDraft.floors[${i}].prevOwners[${j}].person=this.value"/><span style="white-space:nowrap;">till</span><input class="finput" type="date" style="width:140px;padding:6px 8px;font-size:12px;" value="${_h(o.until||'')}" oninput="_mDraft.floors[${i}].prevOwners[${j}].until=this.value"/><button class="btn btn-red btn-xs" type="button" title="Undo this owner change" onclick="_mUndoOwner(${i},${j})">✕</button></div>`).join('')}</div>`:''}
+      <div id="m_oc_${i}" style="display:none;margin-top:6px;border-top:1px dashed var(--border);padding-top:6px;">
+        <div style="font-size:11px;font-weight:700;margin-bottom:4px;">🔁 Floor sold / owner changed</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;"><input class="finput" type="date" id="m_oc_d_${i}" style="width:150px;" title="Date of sale"/>
+          <input class="finput" id="m_oc_n_${i}" style="flex:1;min-width:120px;" placeholder="New owner name"/>
+          <input class="finput" id="m_oc_p_${i}" style="width:130px;" placeholder="Phone" inputmode="tel"/></div>
+        <div style="font-size:10px;color:var(--muted);margin-top:3px;">Bills up to the sale date stay with the old owner; after it they go to the new owner.</div>
+        <button class="btn btn-orange btn-xs" type="button" style="margin-top:6px;" onclick="_mOwnerChange(${i})">Apply owner change</button></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;gap:6px;flex-wrap:wrap;">
+      <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="radio" name="m_coll" ${f.id===d.collectorId?'checked':''} onchange="_mDraft.collectorId='${f.id}';_mSetupRender()"/> Meter is on this floor (others pay this floor)</label>
+      <button class="btn btn-ghost btn-xs" type="button" onclick="const b=document.getElementById('m_oc_${i}');b.style.display=b.style.display==='none'?'block':'none'">🔁 Owner changed</button></div>
     </div>`).join('')}
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
       <button class="btn btn-ghost btn-xs" type="button" onclick="_mDraft.floors.push({id:'f_'+uid(),name:'Floor '+(_mDraft.floors.length+1),share:0,person:'',phone:''});_mSetupRender()">+ Add floor</button>
@@ -4355,12 +4399,29 @@ function _mSetupRender(title){
     <div class="frow1"><label class="flabel">Payments go to (shown in the message)</label><input class="finput" id="m_payto" value="${_h(d.payTo||'')}" placeholder="e.g. Mr. Shirish Setia (First Floor) — UPI 98xxxxxx" oninput="_mDraft.payTo=this.value"/></div>`,
     `<button class="btn btn-ghost" onclick="closeM()">Cancel</button><button class="btn btn-orange" onclick="saveMeterSetup()">Save Building</button>`);
 }
+function _mOwnerChange(i){
+  const f=_mDraft.floors[i], d=_lv('m_oc_d_'+i), n=_lv('m_oc_n_'+i).trim(), p=_lv('m_oc_p_'+i).trim();
+  if(!d){toast('❌ Enter the date of sale');return;}
+  if(!n){toast('❌ Enter the new owner\'s name');return;}
+  const last=(f.prevOwners||[]).slice(-1)[0];
+  if(last&&last.until&&d<=last.until){toast('❌ Sale date must be after '+_mD(last.until));return;}
+  if(!f.prevOwners)f.prevOwners=[];
+  f.prevOwners.push({person:f.person||'',phone:f.phone||'',until:d});
+  f.person=n; f.phone=p; _mSetupRender(); toast('🔁 Owner changed — tap Save Building');
+}
+function _mUndoOwner(i,j){
+  const f=_mDraft.floors[i]; if(!f.prevOwners||!confirm('Undo this owner change?'))return;
+  if(j===f.prevOwners.length-1){ const o=f.prevOwners.pop(); f.person=o.person; f.phone=o.phone; }   // last change: old owner becomes current again
+  else f.prevOwners.splice(j,1);
+  _mSetupRender();
+}
 function saveMeterSetup(){
   const d=_mDraft; if(!d)return;
   if(!String(d.name||'').trim()){toast('❌ Building name is required');return;}
   if(!(Number(d.rate)>0)){toast('❌ Enter the rate per unit');return;}
   const sum=d.floors.reduce((a,f)=>a+(Number(f.share)||0),0);
   if(Math.abs(sum-100)>0.5){toast('❌ Shares add up to '+sum+'% — make them 100%');return;}
+  for(const f of d.floors){ let p=''; for(const o of (f.prevOwners||[])){ if(!o.until){toast('❌ '+f.name+': previous owner needs a "till" date');return;} if(p&&o.until<=p){toast('❌ '+f.name+': owner dates must go forward');return;} p=o.until; } }
   if(!S.meters)S.meters=[];
   if(d.id){ const i=S.meters.findIndex(x=>x.id===d.id); if(i>=0)S.meters[i]=d; }
   else { d.id='m_'+uid(); d.readings=[]; d.createdAt=today(); d.createdBy=user; S.meters.push(d); }
@@ -4418,8 +4479,9 @@ function saveMeterReading(id){
 // ── bill: view, mark paid, WhatsApp, PDF ──
 function _mMsg(m,r){
   const coll=m.floors.find(f=>f.id===m.collectorId);
-  const lines=m.floors.map(f=>{ const s=(r.shares.find(x=>x.floorId===f.id)||{}).amount||0;
-    return `• ${f.name}${f.person?' ('+f.person+')':''} — *${_mInr(s)}*${f.id===m.collectorId?' _(meter on this floor)_':((r.paid||{})[f.id]?' ✅ paid':'')}`; });
+  const lines=[]; m.floors.forEach(f=>{ const parts=_mParts(m,r,f);
+    if(parts.length===1&&!(f.prevOwners||[]).length){ const p=parts[0]; lines.push(`• ${f.name}${f.person?' ('+f.person+')':''} — *${_mInr(p.amount)}*${f.id===m.collectorId?' _(meter on this floor)_':(_mIsPaid(r,p.paidKey)?' ✅ paid':'')}`); return; }
+    parts.forEach(p=>lines.push(`• ${f.name} — ${_mOwnerLabel(f,p.o)}${p.days?' · '+p.days+' days':''} — *${_mInr(p.amount)}*${f.id===m.collectorId?' _(meter on this floor)_':(_mIsPaid(r,p.paidKey)?' ✅ paid':'')}`)); });
   const allEq=m.floors.every(f=>Number(f.share)===Number(m.floors[0].share));
   return `⚡ *Common Area & Lift Electricity*\n*${m.name}* — ${_mPeriod(r)}\n\n`
     +`Old reading: ${_mNum(r.prev)}${r.prevDate?' dated '+_mD(r.prevDate):''}\nNew reading: ${_mNum(r.reading)} dated ${_mD(r.date)}\n`
@@ -4432,9 +4494,9 @@ function openMeterBill(id,rid){
   openM('📄 '+_h(m.name),`
     <div style="font-size:12px;color:var(--ink2);margin-bottom:8px;">${_mNum(r.prev)} (${_mD(r.prevDate)}) → <b>${_mNum(r.reading)}</b> (${_mD(r.date)}) = <b>${_mNum(r.units)} units</b> × ₹${r.rate} = <b>${_mInr(r.amount)}</b></div>
     <table class="tbl" style="margin-bottom:10px;"><thead><tr><th>Floor</th><th>Share</th><th>Amount</th><th>Paid</th></tr></thead><tbody>
-    ${m.floors.map(f=>{ const s=(r.shares.find(x=>x.floorId===f.id)||{}).amount||0; const isC=f.id===m.collectorId;
-      return `<tr><td>${_h(f.name)}${f.person?`<div style="font-size:10px;color:var(--muted);">${_h(f.person)}</div>`:''}</td><td>${f.share}%</td><td><b>${_mInr(s)}</b></td>
-        <td>${isC?'<span style="font-size:10px;color:var(--muted);">meter</span>':`<input type="checkbox" ${(r.paid||{})[f.id]?'checked':''} onchange="_mPaid('${id}','${rid}','${f.id}',this.checked)"/>`}</td></tr>`; }).join('')}
+    ${m.floors.map(f=>{ const isC=f.id===m.collectorId; const parts=_mParts(m,r,f), multi=parts.length>1||(f.prevOwners||[]).length;
+      return parts.map((p,k)=>`<tr><td>${k?'':_h(f.name)}${multi?`<div style="font-size:10px;color:var(--muted);">${_h(_mOwnerLabel(f,p.o))}${p.days?' · '+p.days+' days':''}</div>`:(f.person?`<div style="font-size:10px;color:var(--muted);">${_h(f.person)}</div>`:'')}</td><td>${k?'':f.share+'%'}</td><td><b>${_mInr(p.amount)}</b></td>
+        <td>${isC?'<span style="font-size:10px;color:var(--muted);">meter</span>':`<input type="checkbox" ${_mIsPaid(r,p.paidKey)?'checked':''} onchange="_mPaid('${id}','${rid}','${p.paidKey}',this.checked)"/>`}</td></tr>`).join(''); }).join('')}
     </tbody></table>
     <div style="font-size:11px;color:var(--muted);margin-bottom:6px;">WhatsApp message (opens WhatsApp — pick the building group):</div>
     <textarea class="ftextarea" id="mb_msg" style="min-height:190px;font-size:12px;">${_h(_mMsg(m,r))}</textarea>`,
@@ -4454,7 +4516,7 @@ function openMeterHistory(id){
   const rs=(m.readings||[]).slice().reverse();
   openM('🕑 '+_h(m.name)+' — History',`
     <table class="tbl"><thead><tr><th>Date</th><th>Reading</th><th>Units</th><th>Amount</th><th></th></tr></thead><tbody>
-    ${rs.map((r,i)=>{ const due=m.floors.filter(f=>f.id!==m.collectorId&&!(r.paid||{})[f.id]).length;
+    ${rs.map((r,i)=>{ const due=_mDue(m,r).length;
       return `<tr><td>${_mD(r.date)}${due?`<div style="font-size:10px;color:var(--orange);">${due} to pay</div>`:'<div style="font-size:10px;color:var(--green);">all paid</div>'}</td><td>${_mNum(r.reading)}</td><td>${_mNum(r.units)}</td><td><b>${_mInr(r.amount)}</b></td>
       <td style="white-space:nowrap;"><button class="btn btn-ghost btn-xs" onclick="openMeterBill('${id}','${r.id}')">Open</button>${i===0?` <button class="btn btn-red btn-xs" onclick="_mDelReading('${id}','${r.id}')">🗑</button>`:''}</td></tr>`; }).join('')}
     </tbody></table>
@@ -4464,10 +4526,72 @@ function _mDelReading(id,rid){
   const m=_mGet(id); if(!m||!confirm('Delete this reading?'))return;
   m.readings=m.readings.filter(r=>r.id!==rid); actLog('Deleted common meter reading — '+m.name); sched(); renderMeters(); openMeterHistory(id);
 }
+// ── owner statements: every bill credited to one owner of one floor, unpaid total, WhatsApp/PDF, mark all paid ──
+function _mStmt(m,f,o,upto){
+  const rows=[]; (m.readings||[]).forEach(r=>{ if(upto&&r.date>upto)return; _mParts(m,r,f).forEach(p=>{ if(p.o.key===o.key) rows.push({r,p,paid:f.id===m.collectorId||_mIsPaid(r,p.paidKey)}); }); });
+  return {rows,due:rows.filter(x=>!x.paid).reduce((a,x)=>a+x.p.amount,0),paidAmt:rows.filter(x=>x.paid).reduce((a,x)=>a+x.p.amount,0)};
+}
+function openOwnerStatements(id){
+  const m=_mGet(id); if(!m)return; _mUpto='';
+  const items=[]; m.floors.forEach(f=>{ if(f.id===m.collectorId)return; _mOwners(f).forEach(o=>{ const st=_mStmt(m,f,o); if(st.rows.length) items.push({f,o,st}); }); });
+  openM('👤 Owner statements — '+_h(m.name),`
+    <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">Each owner's bills and what is still due. Old owners of sold floors are listed separately.</div>
+    ${items.map(x=>`<div class="card" style="margin-bottom:8px;"><div class="card-body" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+      <div><b>${_h(x.f.name)}</b> — ${_h(_mOwnerLabel(x.f,x.o))}<div style="font-size:11px;color:var(--muted);">${x.st.rows.length} bill${x.st.rows.length>1?'s':''}${x.st.paidAmt?' · '+_mInr(x.st.paidAmt)+' paid':''}</div></div>
+      <div style="text-align:right;">${x.st.due?`<b style="color:var(--orange);">${_mInr(x.st.due)} due</b>`:'<b style="color:var(--green);">Paid ✓</b>'}<br/><button class="btn btn-ghost btn-xs" style="margin-top:4px;" onclick="openOwnerStatement('${id}','${x.f.id}','${x.o.key}')">Open</button></div></div></div>`).join('')||'<div class="empty-text">No bills yet.</div>'}`);
+}
+function _mStmtMsg(m,f,o,st,upto){
+  const unpaid=st.rows.filter(x=>!x.paid);
+  return `⚡ *Common Area & Lift Electricity*\n*${m.name}* — ${f.name}\n${o.person?o.person+'\n':''}${o.old?'Statement up to the date of sale ('+_mD(o.to)+')\n':(upto?'Statement up to '+_mD(upto)+'\n':'')}\n`
+    +(unpaid.length?unpaid.map(x=>`• ${_mPeriod(x.r)}: ${_mNum(x.r.units)} units × ₹${x.r.rate} = ${_mInr(x.r.amount)} → ${f.share}% share${x.p.days?' ('+x.p.days+' days)':''} *${_mInr(x.p.amount)}*`).join('\n'):'Nothing due ✅')
+    +(unpaid.length?`\n\n*Total due: ${_mInr(st.due)}*`:'')
+    +`\n\nPlease pay to ${m.payTo||'the floor with the meter'}. Thank you 🙏`;
+}
+let _mUpto='';
+function openOwnerStatement(id,fid,okey,upto){
+  const m=_mGet(id), f=m&&m.floors.find(x=>x.id===fid), o=f&&_mOwners(f).find(x=>x.key===okey); if(!o)return;
+  if(upto!==undefined)_mUpto=upto; const allRows=_mStmt(m,f,o).rows;
+  if(_mUpto&&!allRows.some(x=>x.r.date===_mUpto))_mUpto='';
+  const st=_mStmt(m,f,o,_mUpto);
+  openM('📄 '+_h(f.name)+' — '+_h(_mOwnerLabel(f,o)),`
+    ${allRows.length>1?`<div class="frow1"><label class="flabel">Bills up to</label><select class="fselect" onchange="openOwnerStatement('${id}','${fid}','${okey}',this.value)"><option value="">All bills (up to ${_mD(allRows[allRows.length-1].r.date)})</option>${allRows.slice(0,-1).map(x=>`<option value="${x.r.date}" ${_mUpto===x.r.date?'selected':''}>${_mD(x.r.date)}</option>`).join('')}</select></div>`:''}
+    <table class="tbl" style="margin-bottom:10px;"><thead><tr><th>Period</th><th>Bill</th><th>Share</th><th>Paid</th></tr></thead><tbody>
+    ${st.rows.map(x=>`<tr><td>${_mPeriod(x.r)}${x.p.days?`<div style="font-size:10px;color:var(--muted);">${x.p.days} days</div>`:''}</td><td>${_mInr(x.r.amount)}</td><td><b>${_mInr(x.p.amount)}</b></td>
+      <td><input type="checkbox" ${x.paid?'checked':''} onchange="_mPaid('${id}','${x.r.id}','${x.p.paidKey}',this.checked);openOwnerStatement('${id}','${fid}','${okey}')"/></td></tr>`).join('')}
+    <tr><td colspan="2"><b>Total due</b></td><td colspan="2"><b style="color:${st.due?'var(--orange)':'var(--green)'};">${_mInr(st.due)}</b></td></tr></tbody></table>
+    <div style="font-size:11px;color:var(--muted);margin-bottom:6px;">WhatsApp message${o.phone?' (opens a chat with '+_h(o.phone)+')':''}:</div>
+    <textarea class="ftextarea" id="mb_msg" style="min-height:170px;font-size:12px;">${_h(_mStmtMsg(m,f,o,st,_mUpto))}</textarea>`,
+    `<button class="btn btn-ghost" onclick="openOwnerStatements('${id}')">← Back</button>
+     ${st.due?`<button class="btn btn-ghost" onclick="_mStmtAllPaid('${id}','${fid}','${okey}')">✓ Mark all paid</button>`:''}
+     <button class="btn btn-ghost" onclick="_mStmtPdf('${id}','${fid}','${okey}')">📄 PDF</button>
+     <button class="btn btn-ghost" onclick="_mCopy()">📋 Copy</button>
+     <button class="btn" style="background:#25D366;color:#fff;" onclick="window.open('https://wa.me/${String(o.phone||'').replace(/\D/g,'').replace(/^(\d{10})$/,'91$1')}?text='+encodeURIComponent(document.getElementById('mb_msg').value),'_blank')">💬 WhatsApp</button>`);
+}
+function _mStmtAllPaid(id,fid,okey){
+  const m=_mGet(id), f=m.floors.find(x=>x.id===fid), o=_mOwners(f).find(x=>x.key===okey); const st=_mStmt(m,f,o,_mUpto);
+  if(!confirm('Mark '+_mInr(st.due)+' as paid by '+(o.person||'this owner')+'?'))return;
+  st.rows.forEach(x=>{ if(!x.paid){ if(!x.r.paid)x.r.paid={}; x.r.paid[x.p.paidKey]=true; } });
+  actLog(`Common meter — ${m.name}: ${f.name} ${o.person||'owner'} paid ${_mInr(st.due)}`); sched(); renderMeters(); openOwnerStatement(id,fid,okey);
+}
+function _mStmtPdf(id,fid,okey){
+  const m=_mGet(id), f=m.floors.find(x=>x.id===fid), o=_mOwners(f).find(x=>x.key===okey); const st=_mStmt(m,f,o,_mUpto);
+  const rows=st.rows.map(x=>`<tr><td>${_mPeriod(x.r)}</td><td style="text-align:right;">${_mNum(x.r.prev)} → ${_mNum(x.r.reading)}</td><td style="text-align:right;">${_mNum(x.r.units)} × ₹${x.r.rate} = ${_mInr(x.r.amount)}</td><td style="text-align:center;">${f.share}%${x.p.days?'<br/><small>'+x.p.days+' days</small>':''}</td><td style="text-align:right;"><b>${_mInr(x.p.amount)}</b></td><td style="text-align:center;">${x.paid?'Paid ✓':'Due'}</td></tr>`).join('');
+  const html='<!DOCTYPE html><html><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>'+_h(m.name)+' — '+_h(f.name)+' statement</title><style>'
+    +'body{font-family:Arial,Helvetica,sans-serif;color:#1A1A18;margin:0;padding:28px;font-size:13px;}h1{font-size:18px;margin:0 0 2px;}.sub{color:#666;margin-bottom:18px;}'
+    +'table{width:100%;border-collapse:collapse;}th,td{border:1px solid #ccc;padding:7px;}th{background:#F4F3EF;text-align:left;font-size:12px;}.tot td{font-weight:700;background:#FEF3E8;}.foot{margin-top:18px;font-size:12px;color:#444;}@page{size:A4;margin:16mm;}</style></head><body>'
+    +'<h1>Common Area & Lift Electricity — Statement</h1><div class="sub">'+_h(m.name)+' · '+_h(f.name)+' · '+_h(_mOwnerLabel(f,o))+(_mUpto&&!o.old?' · up to '+_mD(_mUpto):'')+'</div>'
+    +'<table><thead><tr><th>Period</th><th style="text-align:right;">Readings</th><th style="text-align:right;">Bill</th><th style="text-align:center;">Share</th><th style="text-align:right;">Amount</th><th style="text-align:center;">Status</th></tr></thead><tbody>'+rows
+    +'<tr class="tot"><td colspan="4">Total due</td><td style="text-align:right;">'+_mInr(st.due)+'</td><td></td></tr></tbody></table>'
+    +'<div class="foot">Please pay to '+_h(m.payTo||'the floor with the meter')+'.<br/>Prepared by K.D. Constructions</div>'
+    +'<script>setTimeout(function(){window.print();},400);<\/script></body></html>';
+  const w=window.open('','_blank');
+  if(w){w.document.open();w.document.write(html);w.document.close();}
+  else{const u=URL.createObjectURL(new Blob([html],{type:'text/html'}));window.open(u,'_blank');toast('ℹ️ If nothing opened, allow pop-ups');}
+}
 function _mPdf(id,rid){
   const m=_mGet(id), r=m&&(m.readings||[]).find(x=>x.id===rid); if(!r)return;
-  const rows=m.floors.map(f=>{ const s=(r.shares.find(x=>x.floorId===f.id)||{}).amount||0;
-    return `<tr><td>${_h(f.name)}${f.person?'<br/><small>'+_h(f.person)+'</small>':''}</td><td style="text-align:center;">${f.share}%</td><td style="text-align:right;"><b>${_mInr(s)}</b></td><td style="text-align:center;">${f.id===m.collectorId?'Meter on this floor':((r.paid||{})[f.id]?'Paid ✓':'Due')}</td></tr>`; }).join('');
+  const rows=m.floors.map(f=>{ const parts=_mParts(m,r,f), multi=parts.length>1||(f.prevOwners||[]).length;
+    return parts.map((p,k)=>`<tr><td>${k?'':_h(f.name)}${multi?'<br/><small>'+_h(_mOwnerLabel(f,p.o))+(p.days?' · '+p.days+' days':'')+'</small>':(f.person?'<br/><small>'+_h(f.person)+'</small>':'')}</td><td style="text-align:center;">${k?'':f.share+'%'}</td><td style="text-align:right;"><b>${_mInr(p.amount)}</b></td><td style="text-align:center;">${f.id===m.collectorId?'Meter on this floor':(_mIsPaid(r,p.paidKey)?'Paid ✓':'Due')}</td></tr>`).join(''); }).join('');
   const html='<!DOCTYPE html><html><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>'+_h(m.name)+' — Common Electricity '+_mPeriod(r)+'</title><style>'
     +'body{font-family:Arial,Helvetica,sans-serif;color:#1A1A18;margin:0;padding:28px;font-size:13px;}h1{font-size:18px;margin:0 0 2px;}.sub{color:#666;margin-bottom:18px;}'
     +'.box{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px;}.k{flex:1;min-width:120px;border:1px solid #ddd;border-radius:8px;padding:10px;}.k small{color:#777;display:block;font-size:10px;text-transform:uppercase;letter-spacing:.04em;}.k b{font-size:16px;}'
