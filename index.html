@@ -4582,7 +4582,7 @@ function _mStmtPdf(id,fid,okey){
     +'<h1>Common Area & Lift Electricity — Statement</h1><div class="sub">'+_h(m.name)+' · '+_h(f.name)+' · '+_h(_mOwnerLabel(f,o))+(_mUpto&&!o.old?' · up to '+_mD(_mUpto):'')+'</div>'
     +'<table><thead><tr><th>Period</th><th style="text-align:right;">Readings</th><th style="text-align:right;">Bill</th><th style="text-align:center;">Share</th><th style="text-align:right;">Amount</th><th style="text-align:center;">Status</th></tr></thead><tbody>'+rows
     +'<tr class="tot"><td colspan="4">Total due</td><td style="text-align:right;">'+_mInr(st.due)+'</td><td></td></tr></tbody></table>'
-    +'<div class="foot">Please pay to '+_h(m.payTo||'the floor with the meter')+'.<br/>Prepared by K.D. Constructions</div>'
+    +'<div class="foot">Please pay to '+_h(m.payTo||'the floor with the meter')+'.</div>'
     +'<script>setTimeout(function(){window.print();},400);<\/script></body></html>';
   const w=window.open('','_blank');
   if(w){w.document.open();w.document.write(html);w.document.close();}
@@ -4602,7 +4602,7 @@ function _mPdf(id,rid){
     +'<div class="k"><small>Units × rate</small><b>'+_mNum(r.units)+' × ₹'+r.rate+'</b></div><div class="k"><small>Total</small><b>'+_mInr(r.amount)+'</b></div></div>'
     +'<table><thead><tr><th>Floor</th><th style="text-align:center;">Share</th><th style="text-align:right;">Amount</th><th style="text-align:center;">Status</th></tr></thead><tbody>'+rows
     +'<tr class="tot"><td>Total</td><td style="text-align:center;">100%</td><td style="text-align:right;">'+_mInr(r.amount)+'</td><td></td></tr></tbody></table>'
-    +'<div class="foot">Please pay your share to '+_h(m.payTo||'the floor with the meter')+'.<br/>Prepared by K.D. Constructions</div>'
+    +'<div class="foot">Please pay your share to '+_h(m.payTo||'the floor with the meter')+'.</div>'
     +'<script>setTimeout(function(){window.print();},400);<\/script></body></html>';
   const w=window.open('','_blank');
   if(w){w.document.open();w.document.write(html);w.document.close();}
